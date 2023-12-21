@@ -77,7 +77,7 @@ defmodule HTTPSignatures do
   end
 
   def sign(private_key, key_id, headers) do
-    sigstring = build_signing_string(headers, Map.keys(headers))
+    sigstring = build_signing_string(headers, Enum.sort(Map.keys(headers)))
 
     signature =
       :public_key.sign(sigstring, :sha256, private_key)
@@ -86,7 +86,7 @@ defmodule HTTPSignatures do
     [
       keyId: key_id,
       algorithm: "rsa-sha256",
-      headers: Map.keys(headers) |> Enum.join(" "),
+      headers: Map.keys(headers) |> Enum.sort() |> Enum.join(" "),
       signature: signature
     ]
     |> Enum.map_join(",", fn {k, v} -> "#{k}=\"#{v}\"" end)
