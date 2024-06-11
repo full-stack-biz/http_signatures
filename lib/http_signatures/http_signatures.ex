@@ -27,7 +27,14 @@ defmodule HTTPSignatures do
   end
 
   def validate(headers, signature, public_key) do
-    sigstring = build_signing_string(headers, signature["headers"], signature["created"], signature["expires"])
+    sigstring =
+      build_signing_string(
+        headers,
+        signature["headers"],
+        signature["created"],
+        signature["expires"]
+      )
+
     Logger.debug("Signature: #{signature["signature"]}")
     Logger.debug("Sigstring: #{sigstring}")
     {:ok, sig} = Base.decode64(signature["signature"])
@@ -74,14 +81,20 @@ defmodule HTTPSignatures do
   def build_signing_string(headers, used_headers, created, expires) do
     used_headers
     |> Enum.map_join("\n", fn
-        "(created)" -> "(created): #{created}"
-        "(expires)" -> "(expires): #{expires}"
-        header -> "#{header}: #{headers[header]}"
-       end)
+      "(created)" -> "(created): #{created}"
+      "(expires)" -> "(expires): #{expires}"
+      header -> "#{header}: #{headers[header]}"
+    end)
   end
 
   def sign(private_key, key_id, headers) do
-    sigstring = build_signing_string(headers, Enum.sort(Map.keys(headers)), headers["(created)"], headers["(expires)"])
+    sigstring =
+      build_signing_string(
+        headers,
+        Enum.sort(Map.keys(headers)),
+        headers["(created)"],
+        headers["(expires)"]
+      )
 
     signature =
       :public_key.sign(sigstring, :sha256, private_key)
@@ -93,7 +106,7 @@ defmodule HTTPSignatures do
       headers: Map.keys(headers) |> Enum.sort() |> Enum.join(" "),
       signature: signature,
       created: headers["(created)"],
-      expires: headers["(expires)"],
+      expires: headers["(expires)"]
     ]
     |> Enum.filter(fn {_, v} -> v != nil end)
     |> Enum.map_join(",", fn {k, v} -> "#{k}=\"#{v}\"" end)

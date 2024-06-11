@@ -16,8 +16,10 @@ defmodule HttpSignaturesTest do
     "(request-target)" => "post /foo?param=value&pet=dog",
     "host" => "example.com",
     "date" => "Thu, 05 Jan 2014 21:31:40 GMT",
-    "(created)" => "1388957500", # the same date, in unix timestamp
-    "(expires)" => "1388967500", # 10000 seconds later
+    # the same date, in unix timestamp
+    "(created)" => "1388957500",
+    # 10000 seconds later
+    "(expires)" => "1388967500",
     "content-type" => "application/json",
     "digest" => "SHA-256=X48E9qOokqqrvdts8nOJRJN3OWDUoyWxBf7kbu9DBPE=",
     "content-length" => "18"
@@ -79,9 +81,24 @@ defmodule HttpSignaturesTest do
 
   test "it contructs a signing string" do
     expected = "date: Thu, 05 Jan 2014 21:31:40 GMT\ncontent-length: 18"
-    assert expected == HTTPSignatures.build_signing_string(@headers, ["date", "content-length"], @headers["(created)"], @headers["(expires)"])
+
+    assert expected ==
+             HTTPSignatures.build_signing_string(
+               @headers,
+               ["date", "content-length"],
+               @headers["(created)"],
+               @headers["(expires)"]
+             )
+
     expected = "(created): 1388957500\n(expires): 1388967500\ncontent-length: 18"
-    assert expected == HTTPSignatures.build_signing_string(@headers, ["(created)", "(expires)", "content-length"], @headers["(created)"], @headers["(expires)"])
+
+    assert expected ==
+             HTTPSignatures.build_signing_string(
+               @headers,
+               ["(created)", "(expires)", "content-length"],
+               @headers["(created)"],
+               @headers["(expires)"]
+             )
   end
 
   test "it parses the http signature for a conn" do
