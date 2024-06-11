@@ -62,7 +62,7 @@ defmodule HttpSignaturesTest do
 
   test "it contructs a signing string" do
     expected = "date: Thu, 05 Jan 2014 21:31:40 GMT\ncontent-length: 18"
-    assert expected == HTTPSignatures.build_signing_string(@headers, ["date", "content-length"])
+    assert expected == HTTPSignatures.build_signing_string(@headers, ["date", "content-length"], nil, nil)
   end
 
   test "it parses the http signature for a conn" do
