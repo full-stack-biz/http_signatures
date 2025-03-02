@@ -6,6 +6,8 @@
 defmodule HttpSignaturesTest do
   use ExUnit.Case
 
+  import ExUnit.CaptureLog
+
   @public_key hd(:public_key.pem_decode(File.read!("test/public.key")))
               |> :public_key.pem_entry_decode()
 
@@ -200,6 +202,57 @@ defmodule HttpSignaturesTest do
       }
 
       assert HTTPSignatures.validate_conn(conn)
+    end
+
+    test "handles fetch_public_key errors" do
+      conn = %{
+        params: %{"actor" => "https://example.org/users/fetch_fail"},
+        req_headers: [
+          {"host", "soc.canned-death.us"},
+          {"user-agent", "http.rb/3.0.0 (Mastodon/2.2.0; +https://mst3k.interlinked.me/)"},
+          {"date", "Sun, 11 Mar 2018 12:19:36 GMT"},
+          {"digest", "SHA-256=V7Hl6qDK2m8WzNsjzNYSBISi9VoIXLFlyjF/a5o1SOc="},
+          {"content-type", "application/activity+json"},
+          {"signature",
+           "keyId=\"https://mst3k.interlinked.me/users/luciferMysticus#main-key\",algorithm=\"rsa-sha256\",headers=\"(request-target) user-agent host date digest content-type\",signature=\"CTYdK5a6lYMxzmqjLOpvRRASoxo2Rqib2VrAvbR5HaTn80kiImj15pCpAyx8IZp53s0Fn/y8MjCTzp+absw8kxx0k2sQAXYs2iy6xhdDUe7iGzz+XLAEqLyZIZfecynaU2nb3Z2XnFDjhGjR1vj/JP7wiXpwp6o1dpDZj+KT2vxHtXuB9585V+sOHLwSB1cGDbAgTy0jx/2az2EGIKK2zkw1KJuAZm0DDMSZalp/30P8dl3qz7DV2EHdDNfaVtrs5BfbDOZ7t1hCcASllzAzgVGFl0BsrkzBfRMeUMRucr111ZG+c0BNOEtJYOHSyZsSSdNknElggCJekONYMYk5ZA==\""},
+          {"x-forwarded-for", "2607:5300:203:2899::31:1337"},
+          {"x-forwarded-host", "soc.canned-death.us"},
+          {"x-forwarded-server", "soc.canned-death.us"},
+          {"connection", "Keep-Alive"},
+          {"content-length", "2006"},
+          {"(request-target)", "post /inbox"}
+        ]
+      }
+
+      assert capture_log(fn ->
+               assert false == HTTPSignatures.validate_conn(conn)
+             end) =~
+               ~s[Could not validate against known public keys: {:error, "no public key found"}]
+    end
+
+    test "handles refetch_public_key errors" do
+      conn = %{
+        params: %{"actor" => "https://example.org/users/refetch_fail"},
+        req_headers: [
+          {"host", "soc.canned-death.us"},
+          {"user-agent", "http.rb/3.0.0 (Mastodon/2.2.0; +https://mst3k.interlinked.me/)"},
+          {"date", "Sun, 11 Mar 2018 12:19:36 GMT"},
+          {"digest", "SHA-256=V7Hl6qDK2m8WzNsjzNYSBISi9VoIXLFlyjF/a5o1SOc="},
+          {"content-type", "application/activity+json"},
+          {"signature",
+           "keyId=\"https://mst3k.interlinked.me/users/luciferMysticus#main-key\",algorithm=\"rsa-sha256\",headers=\"(request-target) user-agent host date digest content-type\",signature=\"CTYdK5a6lYMxzmqjLOpvRRASoxo2Rqib2VrAvbR5HaTn80kiImj15pCpAyx8IZp53s0Fn/y8MjCTzp+absw8kxx0k2sQAXYs2iy6xhdDUe7iGzz+XLAEqLyZIZfecynaU2nb3Z2XnFDjhGjR1vj/JP7wiXpwp6o1dpDZj+KT2vxHtXuB9585V+sOHLwSB1cGDbAgTy0jx/2az2EGIKK2zkw1KJuAZm0DDMSZalp/30P8dl3qz7DV2EHdDNfaVtrs5BfbDOZ7t1hCcASllzAzgVGFl0BsrkzBfRMeUMRucr111ZG+c0BNOEtJYOHSyZsSSdNknElggCJekONYMYk5ZA==\""},
+          {"x-forwarded-for", "2607:5300:203:2899::31:1337"},
+          {"x-forwarded-host", "soc.canned-death.us"},
+          {"x-forwarded-server", "soc.canned-death.us"},
+          {"connection", "Keep-Alive"},
+          {"content-length", "2006"},
+          {"(request-target)", "post /inbox"}
+        ]
+      }
+
+      assert capture_log(fn ->
+               assert false == HTTPSignatures.validate_conn(conn)
+             end) =~ ~s[Failed to refetch public key: {:error, "no public key found"}]
     end
   end
 
