@@ -9,7 +9,7 @@ defmodule HttpSignatures.MixProject do
       app: :http_signatures,
       description: "Library for manipulating and validating HTTP signatures",
       version: "0.1.2",
-      elixir: "~> 1.7",
+      elixir: "~> 1.10",
       elixirc_options: [warnings_as_errors: true],
       elixirc_paths: elixirc_paths(Mix.env()),
       start_permanent: Mix.env() == :prod,
@@ -30,7 +30,8 @@ defmodule HttpSignatures.MixProject do
     [
       {:credo, "~> 1.0", only: [:dev, :test], runtime: false},
       {:ex_doc, "~> 0.19", only: :dev, runtime: false},
-      {:dialyxir, "~> 1.1.0", only: [:dev], runtime: false}
+      {:dialyxir, "~> 1.4.0", only: [:dev], runtime: false},
+      {:plug, "~> 1.18"}
     ]
   end
 
