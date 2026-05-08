@@ -28,33 +28,45 @@ defmodule HTTPSignatures do
     Map.put(sig, "headers", String.split(sig["headers"], ~r/\s/))
   end
 
-  @spec validate(map(), map(), any()) :: boolean()
+  @spec validate(map(), map(), any()) :: boolean() | {:error, atom()}
   def validate(headers, signature, public_key) do
-    sigstring = build_signing_string(headers, signature["headers"])
-    Logger.debug("Signature: #{signature["signature"]}")
-    Logger.debug("Sigstring: #{sigstring}")
-    {:ok, sig} = Base.decode64(signature["signature"])
-    :public_key.verify(sigstring, :sha256, sig, public_key)
+    # (request-target) isn't supposed to be in request headers coming from the outside,
+    # it is supposed to be added by the validate_conn/1 caller prior to calling us.
+    with {_, true} <- {:host_header, has_header?("host", headers, signature["headers"])},
+         {_, true} <- {:request_target_header, has_header?("(request-target)", headers, signature["headers"])} do
+      sigstring = build_signing_string(headers, signature["headers"])
+
+      Logger.debug("Signature: #{signature["signature"]}")
+      Logger.debug("Sigstring: #{sigstring}")
+
+      {:ok, sig} = Base.decode64(signature["signature"])
+      :public_key.verify(sigstring, :sha256, sig, public_key)
+    else
+      {:host_header, false} ->
+        Logger.error("#{__MODULE__}: required header Host not found in signature headers")
+        {:error, :host_header}
+
+      {:request_target_header, false} ->
+        Logger.error("#{__MODULE__}: required header (request-target) not found in signature headers")
+        {:error, :request_target_header}
+    end
   end
 
   @doc "Fetch public key and validate signature."
-  @spec validate_conn(%Plug.Conn{}) :: boolean()
+  @spec validate_conn(%Plug.Conn{}) :: boolean() | {:error, atom()}
   def validate_conn(conn) do
     adapter = Application.get_env(:http_signatures, :adapter)
 
     with {:ok, public_key} <- adapter.fetch_public_key(conn) do
-      if validate_conn(conn, public_key) do
-        true
-      else
-        Logger.debug("Could not validate, trying to refetch any relevant keys")
+      case validate_conn(conn, public_key) do
+        true ->
+          true
 
-        with {:ok, public_key} <- adapter.refetch_public_key(conn) do
-          validate_conn(conn, public_key)
-        else
-          e ->
-            Logger.error("Could not validate after refetching relevant keys: #{inspect(e)}")
-            false
-        end
+        {:error, e} ->
+          {:error, e}
+
+        false ->
+          refetch_key_and_retry(conn, adapter)
       end
     else
       e ->
@@ -64,7 +76,7 @@ defmodule HTTPSignatures do
   end
 
   @doc "Validate signature using specified public key."
-  @spec validate_conn(%Plug.Conn{}, any()) :: boolean()
+  @spec validate_conn(%Plug.Conn{}, any()) :: boolean() | {:error, atom()}
   def validate_conn(conn, public_key) do
     headers = Enum.into(conn.req_headers, %{})
     signature = split_signature(headers["signature"])
@@ -105,5 +117,25 @@ defmodule HTTPSignatures do
       signature: signature
     ]
     |> Enum.map_join(",", fn {k, v} -> "#{k}=\"#{v}\"" end)
+  end
+
+  defp is_empty?(nil), do: true
+  defp is_empty?(""), do: true
+  defp is_empty?(_), do: false
+
+  defp has_header?(header_name, req_headers, sig_headers),
+    do: header_name in sig_headers && !is_empty?(req_headers[header_name])
+
+  @spec refetch_key_and_retry(%Plug.Conn{}, any()) :: boolean() | {:error, atom()}
+  defp refetch_key_and_retry(conn, adapter) do
+    Logger.debug("Could not validate, trying to refetch any relevant keys")
+
+    with {:ok, public_key} <- adapter.refetch_public_key(conn) do
+      validate_conn(conn, public_key)
+    else
+      e ->
+        Logger.error("Could not validate after refetching relevant keys: #{inspect(e)}")
+        false
+    end
   end
 end
