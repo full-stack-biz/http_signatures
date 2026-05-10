@@ -33,7 +33,9 @@ defmodule HTTPSignatures do
     # (request-target) isn't supposed to be in request headers coming from the outside,
     # it is supposed to be added by the validate_conn/1 caller prior to calling us.
     with {_, true} <- {:host_header, has_header?("host", headers, signature["headers"])},
-         {_, true} <- {:request_target_header, has_header?("(request-target)", headers, signature["headers"])} do
+         {_, true} <-
+           {:request_target_header,
+            has_header?("(request-target)", headers, signature["headers"])} do
       sigstring = build_signing_string(headers, signature["headers"])
 
       Logger.debug("Signature: #{signature["signature"]}")
@@ -47,7 +49,10 @@ defmodule HTTPSignatures do
         {:error, :host_header}
 
       {:request_target_header, false} ->
-        Logger.error("#{__MODULE__}: required header (request-target) not found in signature headers")
+        Logger.error(
+          "#{__MODULE__}: required header (request-target) not found in signature headers"
+        )
+
         {:error, :request_target_header}
     end
   end
@@ -119,12 +124,12 @@ defmodule HTTPSignatures do
     |> Enum.map_join(",", fn {k, v} -> "#{k}=\"#{v}\"" end)
   end
 
-  defp is_empty?(nil), do: true
-  defp is_empty?(""), do: true
-  defp is_empty?(_), do: false
+  defp empty?(nil), do: true
+  defp empty?(""), do: true
+  defp empty?(_), do: false
 
   defp has_header?(header_name, req_headers, sig_headers),
-    do: header_name in sig_headers && !is_empty?(req_headers[header_name])
+    do: header_name in sig_headers && !empty?(req_headers[header_name])
 
   @spec refetch_key_and_retry(%Plug.Conn{}, any()) :: boolean() | {:error, atom()}
   defp refetch_key_and_retry(conn, adapter) do

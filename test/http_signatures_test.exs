@@ -44,9 +44,17 @@ defmodule HttpSignaturesTest do
 
     all_header_sig = %{
       "algorithm" => "rsa-sha256",
-      "headers" => ["(request-target)", "host", "date", "content-type", "digest", "content-length"],
+      "headers" => [
+        "(request-target)",
+        "host",
+        "date",
+        "content-type",
+        "digest",
+        "content-length"
+      ],
       "keyId" => "Test",
-      "signature" => "Ef7MlxLXoBovhil3AlyjtBwAL9g4TN3tibLj7uuNB3CROat/9KaeQ4hW2NiJ+pZ6HQEOx9vYZAyi+7cmIkmJszJCut5kQLAwuX+Ms/mUFvpKlSo9StS2bMXDBNjOh4Auj774GFj4gwjS+3NhFeoqyr/MuN6HsEnkvn6zdgfE2i0="
+      "signature" =>
+        "Ef7MlxLXoBovhil3AlyjtBwAL9g4TN3tibLj7uuNB3CROat/9KaeQ4hW2NiJ+pZ6HQEOx9vYZAyi+7cmIkmJszJCut5kQLAwuX+Ms/mUFvpKlSo9StS2bMXDBNjOh4Auj774GFj4gwjS+3NhFeoqyr/MuN6HsEnkvn6zdgfE2i0="
     }
 
     assert HTTPSignatures.split_signature(@default_signature) == default_sig
@@ -205,22 +213,26 @@ defmodule HttpSignaturesTest do
   end
 
   test "enforces (request-target) being present in headers" do
-    targetless_sig = HTTPSignatures.sign(@private_key, "https://mastodon.example.com/users/admin#main-key", %{
+    targetless_sig =
+      HTTPSignatures.sign(@private_key, "https://mastodon.example.com/users/admin#main-key", %{
         host: "mastodon.example.com"
-        }
-      )
+      })
 
-    targetted_sig = HTTPSignatures.sign(@private_key, "https://mastodon.example.com/users/admin#main-key", %{
+    targetted_sig =
+      HTTPSignatures.sign(@private_key, "https://mastodon.example.com/users/admin#main-key", %{
         host: "mastodon.example.com",
         "(request_target)": "post /inbox"
-        }
-      )
+      })
 
     # (request-target) isn't supposed to be in request headers coming from the outside,
     # it is supposed to be added by the validate_conn/1 caller prior to calling us.
     sig_conn = %{
       params: %{"actor" => "https://mastodon.example.com/users/admin"},
-      req_headers: [{"host", "mastodon.example.com"}, {"(request-target)", "post /inbox"}, {"signature", targetless_sig}]
+      req_headers: [
+        {"host", "mastodon.example.com"},
+        {"(request-target)", "post /inbox"},
+        {"signature", targetless_sig}
+      ]
     }
 
     header_conn = %{
@@ -228,17 +240,29 @@ defmodule HttpSignaturesTest do
       req_headers: [{"host", "mastodon.example.com"}, {"signature", targetted_sig}]
     }
 
-    assert {:error, :request_target_header} =  HTTPSignatures.validate_conn(sig_conn)
-    assert {:error, :request_target_header} =  HTTPSignatures.validate_conn(header_conn)
+    assert {:error, :request_target_header} = HTTPSignatures.validate_conn(sig_conn)
+    assert {:error, :request_target_header} = HTTPSignatures.validate_conn(header_conn)
   end
 
   test "enforces Host being present in headers" do
-    hostless_sig = HTTPSignatures.sign(@private_key, "https://mastodon.example.com/users/admin#main-key", %{"(request-target)": "post/inbox"})
-    host_sig = HTTPSignatures.sign(@private_key, "https://mastodon.example.com/users/admin#main-key", %{host: "mastodon.example.com", "(request-target)": "post/inbox"})
+    hostless_sig =
+      HTTPSignatures.sign(@private_key, "https://mastodon.example.com/users/admin#main-key", %{
+        "(request-target)": "post/inbox"
+      })
+
+    host_sig =
+      HTTPSignatures.sign(@private_key, "https://mastodon.example.com/users/admin#main-key", %{
+        host: "mastodon.example.com",
+        "(request-target)": "post/inbox"
+      })
 
     host_conn = %{
       params: %{"actor" => "https://mastodon.example.com/users/admin"},
-      req_headers: [{"(request-taget)", "post /inbox"}, {"host", "mastodon.example.com"}, {"signature", hostless_sig}]
+      req_headers: [
+        {"(request-taget)", "post /inbox"},
+        {"host", "mastodon.example.com"},
+        {"signature", hostless_sig}
+      ]
     }
 
     hostless_conn = %{
@@ -246,8 +270,8 @@ defmodule HttpSignaturesTest do
       req_headers: [{"(request-taget)", "post /inbox"}, {"signature", host_sig}]
     }
 
-    assert {:error, :host_header} =  HTTPSignatures.validate_conn(host_conn)
-    assert {:error, :host_header} =  HTTPSignatures.validate_conn(hostless_conn)
+    assert {:error, :host_header} = HTTPSignatures.validate_conn(host_conn)
+    assert {:error, :host_header} = HTTPSignatures.validate_conn(hostless_conn)
   end
 
   test "it generates a signature" do
