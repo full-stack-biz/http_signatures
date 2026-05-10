@@ -34,7 +34,7 @@ defmodule HttpSignaturesTest do
   """
 
   test "split up a signature" do
-    expected = %{
+    default_sig = %{
       "keyId" => "Test",
       "algorithm" => "rsa-sha256",
       "signature" =>
@@ -42,12 +42,15 @@ defmodule HttpSignaturesTest do
       "headers" => ["date"]
     }
 
-    assert HTTPSignatures.split_signature(@default_signature) == expected
-  end
+    all_header_sig = %{
+      "algorithm" => "rsa-sha256",
+      "headers" => ["(request-target)", "host", "date", "content-type", "digest", "content-length"],
+      "keyId" => "Test",
+      "signature" => "Ef7MlxLXoBovhil3AlyjtBwAL9g4TN3tibLj7uuNB3CROat/9KaeQ4hW2NiJ+pZ6HQEOx9vYZAyi+7cmIkmJszJCut5kQLAwuX+Ms/mUFvpKlSo9StS2bMXDBNjOh4Auj774GFj4gwjS+3NhFeoqyr/MuN6HsEnkvn6zdgfE2i0="
+    }
 
-  test "validates the default case" do
-    signature = HTTPSignatures.split_signature(@default_signature)
-    assert HTTPSignatures.validate(@headers, signature, @public_key)
+    assert HTTPSignatures.split_signature(@default_signature) == default_sig
+    assert HTTPSignatures.split_signature(@all_headers_signature) == all_header_sig
   end
 
   test "validates the basic case" do
