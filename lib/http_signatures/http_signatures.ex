@@ -28,7 +28,7 @@ defmodule HTTPSignatures do
     Map.put(sig, "headers", String.split(sig["headers"], ~r/\s/))
   end
 
-  @spec validate(map(), map(), any()) :: boolean() | {:error, atom()}
+  @spec validate(map(), map(), any()) :: boolean()
   def validate(headers, signature, public_key) do
     # (request-target) isn't supposed to be in request headers coming from the outside,
     # it is supposed to be added by the validate_conn/1 caller prior to calling us.
@@ -46,19 +46,19 @@ defmodule HTTPSignatures do
     else
       {:host_header, false} ->
         Logger.error("#{__MODULE__}: required header Host not found in signature headers")
-        {:error, :host_header}
+        false
 
       {:request_target_header, false} ->
         Logger.error(
           "#{__MODULE__}: required header (request-target) not found in signature headers"
         )
 
-        {:error, :request_target_header}
+        false
     end
   end
 
   @doc "Fetch public key and validate signature."
-  @spec validate_conn(%Plug.Conn{}) :: boolean() | {:error, atom()}
+  @spec validate_conn(%Plug.Conn{}) :: boolean()
   def validate_conn(conn) do
     adapter = Application.get_env(:http_signatures, :adapter)
 
@@ -66,9 +66,6 @@ defmodule HTTPSignatures do
       case validate_conn(conn, public_key) do
         true ->
           true
-
-        {:error, e} ->
-          {:error, e}
 
         false ->
           refetch_key_and_retry(conn, adapter)
@@ -81,7 +78,7 @@ defmodule HTTPSignatures do
   end
 
   @doc "Validate signature using specified public key."
-  @spec validate_conn(%Plug.Conn{}, any()) :: boolean() | {:error, atom()}
+  @spec validate_conn(%Plug.Conn{}, any()) :: boolean()
   def validate_conn(conn, public_key) do
     headers = Enum.into(conn.req_headers, %{})
     signature = split_signature(headers["signature"])
@@ -131,15 +128,15 @@ defmodule HTTPSignatures do
   defp has_header?(header_name, req_headers, sig_headers),
     do: header_name in sig_headers && !empty?(req_headers[header_name])
 
-  @spec refetch_key_and_retry(%Plug.Conn{}, any()) :: boolean() | {:error, atom()}
+  @spec refetch_key_and_retry(%Plug.Conn{}, any()) :: boolean()
   defp refetch_key_and_retry(conn, adapter) do
     Logger.debug("Could not validate, trying to refetch any relevant keys")
 
     with {:ok, public_key} <- adapter.refetch_public_key(conn) do
       validate_conn(conn, public_key)
     else
-      e ->
-        Logger.error("Could not validate after refetching relevant keys: #{inspect(e)}")
+      _ ->
+        Logger.error("Could not validate after refetching relevant keys")
         false
     end
   end

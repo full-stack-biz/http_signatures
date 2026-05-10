@@ -240,8 +240,8 @@ defmodule HttpSignaturesTest do
       req_headers: [{"host", "mastodon.example.com"}, {"signature", targetted_sig}]
     }
 
-    assert {:error, :request_target_header} = HTTPSignatures.validate_conn(sig_conn)
-    assert {:error, :request_target_header} = HTTPSignatures.validate_conn(header_conn)
+    assert false == HTTPSignatures.validate_conn(sig_conn)
+    assert false == HTTPSignatures.validate_conn(header_conn)
   end
 
   test "enforces Host being present in headers" do
@@ -270,8 +270,8 @@ defmodule HttpSignaturesTest do
       req_headers: [{"(request-taget)", "post /inbox"}, {"signature", host_sig}]
     }
 
-    assert {:error, :host_header} = HTTPSignatures.validate_conn(host_conn)
-    assert {:error, :host_header} = HTTPSignatures.validate_conn(hostless_conn)
+    assert false == HTTPSignatures.validate_conn(host_conn)
+    assert false == HTTPSignatures.validate_conn(hostless_conn)
   end
 
   test "it generates a signature" do
