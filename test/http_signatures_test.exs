@@ -55,12 +55,12 @@ defmodule HttpSignaturesTest do
 
   test "validates the basic case" do
     signature = HTTPSignatures.split_signature(@basic_signature)
-    assert HTTPSignatures.validate(@headers, signature, @public_key)
+    assert true == HTTPSignatures.validate(@headers, signature, @public_key)
   end
 
   test "validates the all-headers case" do
     signature = HTTPSignatures.split_signature(@all_headers_signature)
-    assert HTTPSignatures.validate(@headers, signature, @public_key)
+    assert true == HTTPSignatures.validate(@headers, signature, @public_key)
   end
 
   test "it contructs a signing string" do
@@ -113,7 +113,7 @@ defmodule HttpSignaturesTest do
       ]
     }
 
-    assert HTTPSignatures.validate_conn(conn, public_key)
+    assert true == HTTPSignatures.validate_conn(conn, public_key)
   end
 
   test "it validates a conn and fetches the key" do
@@ -134,7 +134,7 @@ defmodule HttpSignaturesTest do
       ]
     }
 
-    assert HTTPSignatures.validate_conn(conn)
+    assert true == HTTPSignatures.validate_conn(conn)
   end
 
   test "validate this" do
@@ -156,7 +156,7 @@ defmodule HttpSignaturesTest do
       ]
     }
 
-    assert HTTPSignatures.validate_conn(conn)
+    assert true == HTTPSignatures.validate_conn(conn)
   end
 
   test "validate this too" do
@@ -178,15 +178,7 @@ defmodule HttpSignaturesTest do
       ]
     }
 
-    assert HTTPSignatures.validate_conn(conn)
-  end
-
-  test "it generates a signature" do
-    assert HTTPSignatures.sign(
-             @private_key,
-             "http://mastodon.example.org/users/admin#main-key",
-             %{host: "mastodon.example.org"}
-           ) =~ "keyId=\""
+    assert true == HTTPSignatures.validate_conn(conn)
   end
 
   test "this too" do
@@ -209,7 +201,7 @@ defmodule HttpSignaturesTest do
       ]
     }
 
-    assert HTTPSignatures.validate_conn(conn)
+    assert true == HTTPSignatures.validate_conn(conn)
   end
 
   test "enforces (request-target) being present in headers" do
@@ -256,6 +248,14 @@ defmodule HttpSignaturesTest do
 
     assert {:error, :host_header} =  HTTPSignatures.validate_conn(host_conn)
     assert {:error, :host_header} =  HTTPSignatures.validate_conn(hostless_conn)
+  end
+
+  test "it generates a signature" do
+    assert HTTPSignatures.sign(
+             @private_key,
+             "http://mastodon.example.org/users/admin#main-key",
+             %{host: "mastodon.example.org"}
+           ) =~ "keyId=\""
   end
 
   test "Signatures are stable on OTP26+ with undefined Map.keys/1 ordering" do
