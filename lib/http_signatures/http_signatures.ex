@@ -30,12 +30,9 @@ defmodule HTTPSignatures do
 
   @spec validate(map(), map(), any()) :: boolean()
   def validate(headers, signature, public_key) do
-    # (request-target) isn't supposed to be in request headers coming from the outside,
+    # Request-target isn't supposed to be in request headers coming from the outside,
     # it is supposed to be added by the validate_conn/1 caller prior to calling us.
-    with {_, true} <- {:host_header, has_header?("host", headers, signature["headers"])},
-         {_, true} <-
-           {:request_target_header,
-            has_header?("(request-target)", headers, signature["headers"])} do
+    with :ok <- validate_required_headers(headers, signature["headers"]) do
       sigstring = build_signing_string(headers, signature["headers"])
 
       Logger.debug("Signature: #{signature["signature"]}")
@@ -44,13 +41,13 @@ defmodule HTTPSignatures do
       {:ok, sig} = Base.decode64(signature["signature"])
       :public_key.verify(sigstring, :sha256, sig, public_key)
     else
-      {:host_header, false} ->
+      {:error, :host_header} ->
         Logger.error("#{__MODULE__}: required header Host not found in signature headers")
         false
 
-      {:request_target_header, false} ->
+      {:error, :request_target_header} ->
         Logger.error(
-          "#{__MODULE__}: required header (request-target) not found in signature headers"
+          "#{__MODULE__}: required header (request-target) or @request-target not found in signature headers"
         )
 
         false
@@ -127,6 +124,19 @@ defmodule HTTPSignatures do
 
   defp has_header?(header_name, req_headers, sig_headers),
     do: header_name in sig_headers && !empty?(req_headers[header_name])
+
+  defp has_request_target?(req_headers, sig_headers) do
+    has_header?("(request-target)", req_headers, sig_headers) ||
+      has_header?("@request-target", req_headers, sig_headers)
+  end
+
+  defp validate_required_headers(req_headers, sig_headers) do
+    cond do
+      not has_header?("host", req_headers, sig_headers) -> {:error, :host_header}
+      not has_request_target?(req_headers, sig_headers) -> {:error, :request_target_header}
+      true -> :ok
+    end
+  end
 
   @spec refetch_key_and_retry(%Plug.Conn{}, any()) :: boolean()
   defp refetch_key_and_retry(conn, adapter) do

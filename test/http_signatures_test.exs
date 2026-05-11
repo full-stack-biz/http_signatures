@@ -71,6 +71,19 @@ defmodule HttpSignaturesTest do
     assert true == HTTPSignatures.validate(@headers, signature, @public_key)
   end
 
+  test "validates the @request-target case" do
+    headers = Map.put(@headers, "@request-target", @headers["(request-target)"])
+
+    signature =
+      HTTPSignatures.sign(@private_key, "Test", %{
+        "@request-target" => headers["@request-target"],
+        "host" => headers["host"]
+      })
+      |> HTTPSignatures.split_signature()
+
+    assert true == HTTPSignatures.validate(headers, signature, @public_key)
+  end
+
   test "it contructs a signing string" do
     expected = "date: Thu, 05 Jan 2014 21:31:40 GMT\ncontent-length: 18"
     assert expected == HTTPSignatures.build_signing_string(@headers, ["date", "content-length"])
