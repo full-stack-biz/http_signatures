@@ -162,8 +162,8 @@ defmodule HTTPSignatures do
     with {:ok, public_key} <- adapter.refetch_public_key(conn) do
       validate_conn(conn, public_key)
     else
-      _ ->
-        Logger.error("Could not validate after refetching relevant keys")
+      e ->
+        Logger.debug("Failed to refetch public key: #{inspect(e)}")
         false
     end
   end
