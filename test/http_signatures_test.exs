@@ -234,7 +234,7 @@ defmodule HttpSignaturesTest do
     targetted_sig =
       HTTPSignatures.sign(@private_key, "https://mastodon.example.com/users/admin#main-key", %{
         host: "mastodon.example.com",
-        "(request_target)": "post /inbox"
+        "(request-target)": "post /inbox"
       })
 
     # (request-target) isn't supposed to be in request headers coming from the outside,
@@ -260,19 +260,19 @@ defmodule HttpSignaturesTest do
   test "enforces Host being present in headers" do
     hostless_sig =
       HTTPSignatures.sign(@private_key, "https://mastodon.example.com/users/admin#main-key", %{
-        "(request-target)": "post/inbox"
+        "(request-target)": "post /inbox"
       })
 
     host_sig =
       HTTPSignatures.sign(@private_key, "https://mastodon.example.com/users/admin#main-key", %{
         host: "mastodon.example.com",
-        "(request-target)": "post/inbox"
+        "(request-target)": "post /inbox"
       })
 
     host_conn = %{
       params: %{"actor" => "https://mastodon.example.com/users/admin"},
       req_headers: [
-        {"(request-taget)", "post /inbox"},
+        {"(request-target)", "post /inbox"},
         {"host", "mastodon.example.com"},
         {"signature", hostless_sig}
       ]
@@ -280,7 +280,7 @@ defmodule HttpSignaturesTest do
 
     hostless_conn = %{
       params: %{"actor" => "https://mastodon.example.com/users/admin"},
-      req_headers: [{"(request-taget)", "post /inbox"}, {"signature", host_sig}]
+      req_headers: [{"(request-target)", "post /inbox"}, {"signature", host_sig}]
     }
 
     assert false == HTTPSignatures.validate_conn(host_conn)
