@@ -22,6 +22,9 @@ defmodule HTTPSignatures.TestAdapter do
              )
              |> :public_key.pem_entry_decode()
 
+  def fetch_public_key(%{params: %{"actor" => "https://example.org/users/fetch_fail"}}),
+    do: {:error, "no public key found"}
+
   def fetch_public_key(_), do: {:ok, @mastodon_admin_pubkey}
 
   def refetch_public_key(%{params: %{"actor" => "https://niu.moe/users/rye"}}),
