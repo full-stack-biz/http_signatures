@@ -3,6 +3,16 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 
 # Test data from https://tools.ietf.org/html/draft-cavage-http-signatures-08#appendix-C
+defmodule HTTPSignatures.NoRefetchAdapter do
+  @behaviour HTTPSignatures.Adapter
+
+  @public_key hd(:public_key.pem_decode(File.read!("test/public.key")))
+              |> :public_key.pem_entry_decode()
+
+  def fetch_public_key(_), do: {:ok, @public_key}
+  def refetch_public_key(_), do: raise("unexpected key refetch")
+end
+
 defmodule HttpSignaturesTest do
   use ExUnit.Case
 
@@ -285,6 +295,27 @@ defmodule HttpSignaturesTest do
 
     assert false == HTTPSignatures.validate_conn(host_conn)
     assert false == HTTPSignatures.validate_conn(hostless_conn)
+  end
+
+  test "does not refetch keys when required headers are missing" do
+    previous_adapter = Application.get_env(:http_signatures, :adapter)
+    Application.put_env(:http_signatures, :adapter, HTTPSignatures.NoRefetchAdapter)
+
+    on_exit(fn ->
+      Application.put_env(:http_signatures, :adapter, previous_adapter)
+    end)
+
+    signature =
+      HTTPSignatures.sign(@private_key, "https://mastodon.example.com/users/admin#main-key", %{
+        host: "mastodon.example.com"
+      })
+
+    conn = %{
+      params: %{"actor" => "https://mastodon.example.com/users/admin"},
+      req_headers: [{"host", "mastodon.example.com"}, {"signature", signature}]
+    }
+
+    assert false == HTTPSignatures.validate_conn(conn)
   end
 
   test "it generates a signature" do

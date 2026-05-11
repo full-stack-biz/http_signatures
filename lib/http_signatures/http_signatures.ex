@@ -65,7 +65,11 @@ defmodule HTTPSignatures do
           true
 
         false ->
-          refetch_key_and_retry(conn, adapter)
+          if retryable_signature_failure?(conn) do
+            refetch_key_and_retry(conn, adapter)
+          else
+            false
+          end
       end
     else
       e ->
@@ -131,11 +135,20 @@ defmodule HTTPSignatures do
   end
 
   defp validate_required_headers(req_headers, sig_headers) do
+    sig_headers = sig_headers || []
+
     cond do
       not has_header?("host", req_headers, sig_headers) -> {:error, :host_header}
       not has_request_target?(req_headers, sig_headers) -> {:error, :request_target_header}
       true -> :ok
     end
+  end
+
+  defp retryable_signature_failure?(conn) do
+    headers = Enum.into(conn.req_headers, %{})
+    signature = signature_for_conn(conn)
+
+    validate_required_headers(headers, signature["headers"]) == :ok
   end
 
   @spec refetch_key_and_retry(Plug.Conn.t(), any()) :: boolean()
