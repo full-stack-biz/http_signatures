@@ -28,6 +28,10 @@ defmodule HttpSignaturesTest do
     "(request-target)" => "post /foo?param=value&pet=dog",
     "host" => "example.com",
     "date" => "Thu, 05 Jan 2014 21:31:40 GMT",
+    # the same date, in unix timestamp
+    "(created)" => "1388957500",
+    # 10000 seconds later
+    "(expires)" => "1388967500",
     "content-type" => "application/json",
     "digest" => "SHA-256=X48E9qOokqqrvdts8nOJRJN3OWDUoyWxBf7kbu9DBPE=",
     "content-length" => "18"
@@ -44,6 +48,19 @@ defmodule HttpSignaturesTest do
   @all_headers_signature """
   keyId="Test",algorithm="rsa-sha256",headers="(request-target) host date content-type digest content-length",signature="Ef7MlxLXoBovhil3AlyjtBwAL9g4TN3tibLj7uuNB3CROat/9KaeQ4hW2NiJ+pZ6HQEOx9vYZAyi+7cmIkmJszJCut5kQLAwuX+Ms/mUFvpKlSo9StS2bMXDBNjOh4Auj774GFj4gwjS+3NhFeoqyr/MuN6HsEnkvn6zdgfE2i0="
   """
+
+  defp timestamped_headers(created, expires) do
+    Map.merge(@headers, %{"(created)" => created, "(expires)" => expires})
+  end
+
+  defp timestamped_signature(created, expires) do
+    HTTPSignatures.sign(@private_key, "Test", %{
+      "(created)" => created,
+      "(expires)" => expires,
+      "(request-target)" => @headers["(request-target)"],
+      "host" => @headers["host"]
+    })
+  end
 
   test "split up a signature" do
     default_sig = %{
@@ -78,6 +95,88 @@ defmodule HttpSignaturesTest do
     assert true == HTTPSignatures.validate(@headers, signature, @public_key)
   end
 
+  test "validates the timestamped case" do
+    created = System.system_time(:second) - 1
+    expires = created + 3_600
+    signature = timestamped_signature(created, expires)
+
+    assert signature =~ ~s|algorithm="hs2019"|
+    assert signature =~ ~s|headers="(created) (expires) (request-target) host"|
+    assert signature =~ ~s|created=#{created}|
+    assert signature =~ ~s|expires=#{expires}|
+    refute signature =~ ~s|created="#{created}"|
+    refute signature =~ ~s|expires="#{expires}"|
+
+    signature = HTTPSignatures.split_signature(signature)
+    assert HTTPSignatures.validate(timestamped_headers(created, expires), signature, @public_key)
+  end
+
+  test "rejects timestamped signatures created in the future" do
+    created = System.system_time(:second) + 3_600
+    expires = created + 3_600
+    signature = HTTPSignatures.split_signature(timestamped_signature(created, expires))
+
+    assert false ==
+             HTTPSignatures.validate(
+               timestamped_headers(created, expires),
+               signature,
+               @public_key
+             )
+  end
+
+  test "rejects expired timestamped signatures" do
+    created = System.system_time(:second) - 3_600
+    expires = System.system_time(:second) - 1
+    signature = HTTPSignatures.split_signature(timestamped_signature(created, expires))
+
+    assert false ==
+             HTTPSignatures.validate(
+               timestamped_headers(created, expires),
+               signature,
+               @public_key
+             )
+  end
+
+  test "rejects timestamped signatures with missing timestamp params" do
+    created = System.system_time(:second) - 1
+    expires = created + 3_600
+    headers = timestamped_headers(created, expires)
+    signature = timestamped_signature(created, expires)
+    without_created = String.replace(signature, ~r/,created=\d+/, "")
+    without_expires = String.replace(signature, ~r/,expires=\d+/, "")
+
+    assert false ==
+             HTTPSignatures.validate(
+               headers,
+               HTTPSignatures.split_signature(without_created),
+               @public_key
+             )
+
+    assert false ==
+             HTTPSignatures.validate(
+               headers,
+               HTTPSignatures.split_signature(without_expires),
+               @public_key
+             )
+  end
+
+  test "rejects legacy algorithms for timestamped signatures" do
+    created = System.system_time(:second) - 1
+    expires = created + 3_600
+
+    signature =
+      timestamped_signature(created, expires)
+      |> String.replace(~s|algorithm="hs2019"|, ~s|algorithm="rsa-sha256"|)
+      |> HTTPSignatures.split_signature()
+
+    assert false ==
+             HTTPSignatures.validate(
+               timestamped_headers(created, expires),
+               signature,
+               @public_key
+             )
+  end
+
   test "validates the all-headers case" do
     signature = HTTPSignatures.split_signature(@all_headers_signature)
     assert true == HTTPSignatures.validate(@headers, signature, @public_key)
@@ -98,7 +197,20 @@ defmodule HttpSignaturesTest do
 
   test "it contructs a signing string" do
     expected = "date: Thu, 05 Jan 2014 21:31:40 GMT\ncontent-length: 18"
-    assert expected == HTTPSignatures.build_signing_string(@headers, ["date", "content-length"])
+
+    assert expected ==
+             HTTPSignatures.build_signing_string(
+               @headers,
+               ["date", "content-length"]
+             )
+
+    expected = "(created): 1388957500\n(expires): 1388967500\ncontent-length: 18"
+
+    assert expected ==
+             HTTPSignatures.build_signing_string(
+               @headers,
+               ["(created)", "(expires)", "content-length"]
+             )
   end
 
   test "it parses the http signature for a conn" do

@@ -30,10 +30,19 @@ defmodule HTTPSignatures do
 
   @spec validate(map(), map(), any()) :: boolean()
   def validate(headers, signature, public_key) do
+    headers = stringify_keys(headers)
+
     # Request-target isn't supposed to be in request headers coming from the outside,
     # it is supposed to be added by the validate_conn/1 caller prior to calling us.
-    with :ok <- validate_required_headers(headers, signature["headers"]) do
-      sigstring = build_signing_string(headers, signature["headers"])
+    with :ok <- validate_required_headers(headers, signature["headers"]),
+         :ok <- validate_signature_params(signature) do
+      sigstring =
+        build_signing_string(
+          headers,
+          signature["headers"],
+          signature["created"],
+          signature["expires"]
+        )
 
       Logger.debug("Signature: #{signature["signature"]}")
       Logger.debug("Sigstring: #{sigstring}")
@@ -50,6 +59,10 @@ defmodule HTTPSignatures do
           "#{__MODULE__}: required header (request-target) or @request-target not found in signature headers"
         )
 
+        false
+
+      {:error, reason} ->
+        Logger.error("#{__MODULE__}: invalid signature parameter #{reason}")
         false
     end
   end
@@ -96,14 +109,35 @@ defmodule HTTPSignatures do
 
   @spec build_signing_string(map(), list()) :: String.t()
   def build_signing_string(headers, used_headers) do
+    headers = stringify_keys(headers)
+    build_signing_string(headers, used_headers, headers["(created)"], headers["(expires)"])
+  end
+
+  @spec build_signing_string(map(), list(), any(), any()) :: String.t()
+  defp build_signing_string(headers, used_headers, created, expires) do
+    headers = stringify_keys(headers)
+
     used_headers
-    |> Enum.map_join("\n", fn header -> "#{header}: #{headers[header]}" end)
+    |> Enum.map_join("\n", fn
+      "(created)" -> "(created): #{created || headers["(created)"]}"
+      "(expires)" -> "(expires): #{expires || headers["(expires)"]}"
+      header -> "#{header}: #{headers[to_string(header)]}"
+    end)
   end
 
   @doc "Create rsa-sha256 signature."
   @spec sign(any(), String.t(), map()) :: String.t()
   def sign(private_key, key_id, headers) do
-    sigstring = build_signing_string(headers, Enum.sort(Map.keys(headers)))
+    headers = stringify_keys(headers)
+    header_names = Enum.sort(Map.keys(headers))
+
+    sigstring =
+      build_signing_string(
+        headers,
+        header_names,
+        headers["(created)"],
+        headers["(expires)"]
+      )
 
     signature =
       :public_key.sign(sigstring, :sha256, private_key)
@@ -111,11 +145,25 @@ defmodule HTTPSignatures do
 
     [
       keyId: key_id,
-      algorithm: "rsa-sha256",
-      headers: Map.keys(headers) |> Enum.sort() |> Enum.join(" "),
-      signature: signature
+      algorithm: signature_algorithm(header_names),
+      headers: Enum.join(header_names, " "),
+      signature: signature,
+      created: headers["(created)"],
+      expires: headers["(expires)"]
     ]
-    |> Enum.map_join(",", fn {k, v} -> "#{k}=\"#{v}\"" end)
+    |> Enum.filter(fn {_, v} -> v != nil end)
+    |> Enum.map_join(",", &format_signature_param/1)
+  end
+
+  defp stringify_keys(headers), do: Map.new(headers, fn {k, v} -> {to_string(k), v} end)
+
+  defp format_signature_param({key, value}) when key in [:created, :expires],
+    do: "#{key}=#{value}"
+
+  defp format_signature_param({key, value}), do: "#{key}=\"#{value}\""
+
+  defp signature_algorithm(headers) do
+    if special_signature_header?(headers), do: "hs2019", else: "rsa-sha256"
   end
 
   defp empty?(nil), do: true
@@ -129,6 +177,90 @@ defmodule HTTPSignatures do
     has_header?("(request-target)", req_headers, sig_headers) ||
       has_header?("@request-target", req_headers, sig_headers)
   end
+
+  defp special_signature_header?(sig_headers),
+    do: "(created)" in sig_headers || "(expires)" in sig_headers
+
+  defp validate_signature_params(signature) do
+    sig_headers = signature["headers"] || []
+
+    with :ok <- validate_special_header_algorithm(signature, sig_headers),
+         :ok <- validate_created_param(signature, sig_headers) do
+      validate_expires_param(signature, sig_headers)
+    end
+  end
+
+  defp validate_special_header_algorithm(signature, sig_headers) do
+    if special_signature_header?(sig_headers) &&
+         disallowed_special_algorithm?(signature["algorithm"]) do
+      {:error, :special_header_algorithm}
+    else
+      :ok
+    end
+  end
+
+  defp disallowed_special_algorithm?(algorithm) when is_binary(algorithm) do
+    algorithm = String.downcase(algorithm)
+    Enum.any?(["rsa", "hmac", "ecdsa"], &String.starts_with?(algorithm, &1))
+  end
+
+  defp disallowed_special_algorithm?(_), do: false
+
+  defp validate_created_param(signature, sig_headers) do
+    if "(created)" in sig_headers do
+      signature["created"]
+      |> parse_integer_timestamp()
+      |> validate_created_timestamp()
+    else
+      :ok
+    end
+  end
+
+  defp validate_expires_param(signature, sig_headers) do
+    if "(expires)" in sig_headers do
+      signature["expires"]
+      |> parse_timestamp()
+      |> validate_expires_timestamp()
+    else
+      :ok
+    end
+  end
+
+  defp parse_integer_timestamp(value) when is_integer(value), do: {:ok, value}
+
+  defp parse_integer_timestamp(value) when is_binary(value) do
+    case Integer.parse(value) do
+      {timestamp, ""} -> {:ok, timestamp}
+      _ -> :error
+    end
+  end
+
+  defp parse_integer_timestamp(_), do: :error
+
+  defp parse_timestamp(value) when is_integer(value), do: {:ok, value}
+
+  defp parse_timestamp(value) when is_float(value), do: {:ok, value}
+
+  defp parse_timestamp(value) when is_binary(value) do
+    case Float.parse(value) do
+      {timestamp, ""} -> {:ok, timestamp}
+      _ -> :error
+    end
+  end
+
+  defp parse_timestamp(_), do: :error
+
+  defp validate_created_timestamp({:ok, timestamp}) do
+    if timestamp <= System.system_time(:second), do: :ok, else: {:error, :created_in_future}
+  end
+
+  defp validate_created_timestamp(:error), do: {:error, :created_param}
+
+  defp validate_expires_timestamp({:ok, timestamp}) do
+    if timestamp >= System.system_time(:second), do: :ok, else: {:error, :expires_in_past}
+  end
+
+  defp validate_expires_timestamp(:error), do: {:error, :expires_param}
 
   defp validate_required_headers(req_headers, sig_headers) do
     sig_headers = sig_headers || []
