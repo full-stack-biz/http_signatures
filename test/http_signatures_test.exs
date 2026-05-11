@@ -3,8 +3,20 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 
 # Test data from https://tools.ietf.org/html/draft-cavage-http-signatures-08#appendix-C
+defmodule HTTPSignatures.NoRefetchAdapter do
+  @behaviour HTTPSignatures.Adapter
+
+  @public_key hd(:public_key.pem_decode(File.read!("test/public.key")))
+              |> :public_key.pem_entry_decode()
+
+  def fetch_public_key(_), do: {:ok, @public_key}
+  def refetch_public_key(_), do: raise("unexpected key refetch")
+end
+
 defmodule HttpSignaturesTest do
   use ExUnit.Case
+
+  import ExUnit.CaptureLog
 
   @public_key hd(:public_key.pem_decode(File.read!("test/public.key")))
               |> :public_key.pem_entry_decode()
@@ -33,22 +45,25 @@ defmodule HttpSignaturesTest do
   keyId="Test",algorithm="rsa-sha256",headers="(request-target) host date",signature="HUxc9BS3P/kPhSmJo+0pQ4IsCo007vkv6bUm4Qehrx+B1Eo4Mq5/6KylET72ZpMUS80XvjlOPjKzxfeTQj4DiKbAzwJAb4HX3qX6obQTa00/qPDXlMepD2JtTw33yNnm/0xV7fQuvILN/ys+378Ysi082+4xBQFwvhNvSoVsGv4="
   """
 
-  # IO.puts HTTPSignatures.sign(@private_key, "Test", %{
-  #     "(request-target)" => "post /foo?param=value&pet=dog",
-  #     "host" => "example.com",
-  #     "(created)" => "1388957500", # the same date, in unix timestamp
-  #     "(expires)" => "1388967500", # 10000 seconds later
-  # })
-  @timestamped_signature """
-  keyId="Test",algorithm="rsa-sha256",headers="(created) (expires) (request-target) host",signature="rR4LdJSX1ZkmFmh9HUxQt0DFFPuYfvaV+mVMhEws6fMkxHO2AE0vAteYp22T7DFRYcCiXoLrqp+53aKaCX1ade2KZM7obKJ78fMZ4jETqUM9P/ziSHCIEmnNohWoGrCkpU775AXmh0A7lsfKeNLYqdYkS6G85asxn1QGWzeE4O8=",created="1388957500",expires="1388967500"
-  """
-
   @all_headers_signature """
   keyId="Test",algorithm="rsa-sha256",headers="(request-target) host date content-type digest content-length",signature="Ef7MlxLXoBovhil3AlyjtBwAL9g4TN3tibLj7uuNB3CROat/9KaeQ4hW2NiJ+pZ6HQEOx9vYZAyi+7cmIkmJszJCut5kQLAwuX+Ms/mUFvpKlSo9StS2bMXDBNjOh4Auj774GFj4gwjS+3NhFeoqyr/MuN6HsEnkvn6zdgfE2i0="
   """
 
+  defp timestamped_headers(created, expires) do
+    Map.merge(@headers, %{"(created)" => created, "(expires)" => expires})
+  end
+
+  defp timestamped_signature(created, expires) do
+    HTTPSignatures.sign(@private_key, "Test", %{
+      "(created)" => created,
+      "(expires)" => expires,
+      "(request-target)" => @headers["(request-target)"],
+      "host" => @headers["host"]
+    })
+  end
+
   test "split up a signature" do
-    expected = %{
+    default_sig = %{
       "keyId" => "Test",
       "algorithm" => "rsa-sha256",
       "signature" =>
@@ -56,27 +71,128 @@ defmodule HttpSignaturesTest do
       "headers" => ["date"]
     }
 
-    assert HTTPSignatures.split_signature(@default_signature) == expected
-  end
+    all_header_sig = %{
+      "algorithm" => "rsa-sha256",
+      "headers" => [
+        "(request-target)",
+        "host",
+        "date",
+        "content-type",
+        "digest",
+        "content-length"
+      ],
+      "keyId" => "Test",
+      "signature" =>
+        "Ef7MlxLXoBovhil3AlyjtBwAL9g4TN3tibLj7uuNB3CROat/9KaeQ4hW2NiJ+pZ6HQEOx9vYZAyi+7cmIkmJszJCut5kQLAwuX+Ms/mUFvpKlSo9StS2bMXDBNjOh4Auj774GFj4gwjS+3NhFeoqyr/MuN6HsEnkvn6zdgfE2i0="
+    }
 
-  test "validates the default case" do
-    signature = HTTPSignatures.split_signature(@default_signature)
-    assert HTTPSignatures.validate(@headers, signature, @public_key)
+    assert HTTPSignatures.split_signature(@default_signature) == default_sig
+    assert HTTPSignatures.split_signature(@all_headers_signature) == all_header_sig
   end
 
   test "validates the basic case" do
     signature = HTTPSignatures.split_signature(@basic_signature)
-    assert HTTPSignatures.validate(@headers, signature, @public_key)
+    assert true == HTTPSignatures.validate(@headers, signature, @public_key)
   end
 
   test "validates the timestamped case" do
-    signature = HTTPSignatures.split_signature(@timestamped_signature)
-    assert HTTPSignatures.validate(@headers, signature, @public_key)
+    created = System.system_time(:second) - 1
+    expires = created + 3_600
+    signature = timestamped_signature(created, expires)
+
+    assert signature =~ ~s|algorithm="hs2019"|
+    assert signature =~ ~s|headers="(created) (expires) (request-target) host"|
+    assert signature =~ ~s|created=#{created}|
+    assert signature =~ ~s|expires=#{expires}|
+    refute signature =~ ~s|created="#{created}"|
+    refute signature =~ ~s|expires="#{expires}"|
+
+    signature = HTTPSignatures.split_signature(signature)
+    assert HTTPSignatures.validate(timestamped_headers(created, expires), signature, @public_key)
+  end
+
+  test "rejects timestamped signatures created in the future" do
+    created = System.system_time(:second) + 3_600
+    expires = created + 3_600
+    signature = HTTPSignatures.split_signature(timestamped_signature(created, expires))
+
+    assert false ==
+             HTTPSignatures.validate(
+               timestamped_headers(created, expires),
+               signature,
+               @public_key
+             )
+  end
+
+  test "rejects expired timestamped signatures" do
+    created = System.system_time(:second) - 3_600
+    expires = System.system_time(:second) - 1
+    signature = HTTPSignatures.split_signature(timestamped_signature(created, expires))
+
+    assert false ==
+             HTTPSignatures.validate(
+               timestamped_headers(created, expires),
+               signature,
+               @public_key
+             )
+  end
+
+  test "rejects timestamped signatures with missing timestamp params" do
+    created = System.system_time(:second) - 1
+    expires = created + 3_600
+    headers = timestamped_headers(created, expires)
+    signature = timestamped_signature(created, expires)
+    without_created = String.replace(signature, ~r/,created=\d+/, "")
+    without_expires = String.replace(signature, ~r/,expires=\d+/, "")
+
+    assert false ==
+             HTTPSignatures.validate(
+               headers,
+               HTTPSignatures.split_signature(without_created),
+               @public_key
+             )
+
+    assert false ==
+             HTTPSignatures.validate(
+               headers,
+               HTTPSignatures.split_signature(without_expires),
+               @public_key
+             )
+  end
+
+  test "rejects legacy algorithms for timestamped signatures" do
+    created = System.system_time(:second) - 1
+    expires = created + 3_600
+
+    signature =
+      timestamped_signature(created, expires)
+      |> String.replace(~s|algorithm="hs2019"|, ~s|algorithm="rsa-sha256"|)
+      |> HTTPSignatures.split_signature()
+
+    assert false ==
+             HTTPSignatures.validate(
+               timestamped_headers(created, expires),
+               signature,
+               @public_key
+             )
   end
 
   test "validates the all-headers case" do
     signature = HTTPSignatures.split_signature(@all_headers_signature)
-    assert HTTPSignatures.validate(@headers, signature, @public_key)
+    assert true == HTTPSignatures.validate(@headers, signature, @public_key)
+  end
+
+  test "validates the @request-target case" do
+    headers = Map.put(@headers, "@request-target", @headers["(request-target)"])
+
+    signature =
+      HTTPSignatures.sign(@private_key, "Test", %{
+        "@request-target" => headers["@request-target"],
+        "host" => headers["host"]
+      })
+      |> HTTPSignatures.split_signature()
+
+    assert true == HTTPSignatures.validate(headers, signature, @public_key)
   end
 
   test "it contructs a signing string" do
@@ -85,9 +201,7 @@ defmodule HttpSignaturesTest do
     assert expected ==
              HTTPSignatures.build_signing_string(
                @headers,
-               ["date", "content-length"],
-               @headers["(created)"],
-               @headers["(expires)"]
+               ["date", "content-length"]
              )
 
     expected = "(created): 1388957500\n(expires): 1388967500\ncontent-length: 18"
@@ -95,9 +209,7 @@ defmodule HttpSignaturesTest do
     assert expected ==
              HTTPSignatures.build_signing_string(
                @headers,
-               ["(created)", "(expires)", "content-length"],
-               @headers["(created)"],
-               @headers["(expires)"]
+               ["(created)", "(expires)", "content-length"]
              )
   end
 
@@ -121,97 +233,173 @@ defmodule HttpSignaturesTest do
     assert result["keyId"] == "http://mastodon.example.org/users/admin#main-key"
   end
 
-  test "it validates a conn" do
-    public_key_pem =
-      "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnGb42rPZIapY4Hfhxrgn\nxKVJczBkfDviCrrYaYjfGxawSw93dWTUlenCVTymJo8meBlFgIQ70ar4rUbzl6GX\nMYvRdku072d1WpglNHXkjKPkXQgngFDrh2sGKtNB/cEtJcAPRO8OiCgPFqRtMiNM\nc8VdPfPdZuHEIZsJ/aUM38EnqHi9YnVDQik2xxDe3wPghOhqjxUM6eLC9jrjI+7i\naIaEygUdyst9qVg8e2FGQlwAeS2Eh8ygCxn+bBlT5OyV59jSzbYfbhtF2qnWHtZy\nkL7KOOwhIfGs7O9SoR2ZVpTEQ4HthNzainIe/6iCR5HGrao/T8dygweXFYRv+k5A\nPQIDAQAB\n-----END PUBLIC KEY-----\n"
+  describe "validate_conn/1" do
+    test "it validates a conn" do
+      public_key_pem =
+        "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnGb42rPZIapY4Hfhxrgn\nxKVJczBkfDviCrrYaYjfGxawSw93dWTUlenCVTymJo8meBlFgIQ70ar4rUbzl6GX\nMYvRdku072d1WpglNHXkjKPkXQgngFDrh2sGKtNB/cEtJcAPRO8OiCgPFqRtMiNM\nc8VdPfPdZuHEIZsJ/aUM38EnqHi9YnVDQik2xxDe3wPghOhqjxUM6eLC9jrjI+7i\naIaEygUdyst9qVg8e2FGQlwAeS2Eh8ygCxn+bBlT5OyV59jSzbYfbhtF2qnWHtZy\nkL7KOOwhIfGs7O9SoR2ZVpTEQ4HthNzainIe/6iCR5HGrao/T8dygweXFYRv+k5A\nPQIDAQAB\n-----END PUBLIC KEY-----\n"
 
-    [public_key] = :public_key.pem_decode(public_key_pem)
+      [public_key] = :public_key.pem_decode(public_key_pem)
 
-    public_key =
-      public_key
-      |> :public_key.pem_entry_decode()
+      public_key =
+        public_key
+        |> :public_key.pem_entry_decode()
 
-    conn = %{
-      req_headers: [
-        {"host", "localtesting.pleroma.lol"},
-        {"connection", "close"},
-        {"content-length", "2316"},
-        {"user-agent", "http.rb/2.2.2 (Mastodon/2.1.0.rc3; +http://mastodon.example.org/)"},
-        {"date", "Sun, 10 Dec 2017 14:23:49 GMT"},
-        {"digest", "SHA-256=x/bHADMW8qRrq2NdPb5P9fl0lYpKXXpe5h5maCIL0nM="},
-        {"content-type", "application/activity+json"},
-        {"(request-target)", "post /users/demiurge/inbox"},
-        {"signature",
-         "keyId=\"http://mastodon.example.org/users/admin#main-key\",algorithm=\"rsa-sha256\",headers=\"(request-target) user-agent host date digest content-type\",signature=\"i0FQvr51sj9BoWAKydySUAO1RDxZmNY6g7M62IA7VesbRSdFZZj9/fZapLp6YSuvxUF0h80ZcBEq9GzUDY3Chi9lx6yjpUAS2eKb+Am/hY3aswhnAfYd6FmIdEHzsMrpdKIRqO+rpQ2tR05LwiGEHJPGS0p528NvyVxrxMT5H5yZS5RnxY5X2HmTKEgKYYcvujdv7JWvsfH88xeRS7Jlq5aDZkmXvqoR4wFyfgnwJMPLel8P/BUbn8BcXglH/cunR0LUP7sflTxEz+Rv5qg+9yB8zgBsB4C0233WpcJxjeD6Dkq0EcoJObBR56F8dcb7NQtUDu7x6xxzcgSd7dHm5w==\""}
-      ]
-    }
+      conn = %{
+        req_headers: [
+          {"host", "localtesting.pleroma.lol"},
+          {"connection", "close"},
+          {"content-length", "2316"},
+          {"user-agent", "http.rb/2.2.2 (Mastodon/2.1.0.rc3; +http://mastodon.example.org/)"},
+          {"date", "Sun, 10 Dec 2017 14:23:49 GMT"},
+          {"digest", "SHA-256=x/bHADMW8qRrq2NdPb5P9fl0lYpKXXpe5h5maCIL0nM="},
+          {"content-type", "application/activity+json"},
+          {"(request-target)", "post /users/demiurge/inbox"},
+          {"signature",
+           "keyId=\"http://mastodon.example.org/users/admin#main-key\",algorithm=\"rsa-sha256\",headers=\"(request-target) user-agent host date digest content-type\",signature=\"i0FQvr51sj9BoWAKydySUAO1RDxZmNY6g7M62IA7VesbRSdFZZj9/fZapLp6YSuvxUF0h80ZcBEq9GzUDY3Chi9lx6yjpUAS2eKb+Am/hY3aswhnAfYd6FmIdEHzsMrpdKIRqO+rpQ2tR05LwiGEHJPGS0p528NvyVxrxMT5H5yZS5RnxY5X2HmTKEgKYYcvujdv7JWvsfH88xeRS7Jlq5aDZkmXvqoR4wFyfgnwJMPLel8P/BUbn8BcXglH/cunR0LUP7sflTxEz+Rv5qg+9yB8zgBsB4C0233WpcJxjeD6Dkq0EcoJObBR56F8dcb7NQtUDu7x6xxzcgSd7dHm5w==\""}
+        ]
+      }
 
-    assert HTTPSignatures.validate_conn(conn, public_key)
-  end
+      assert HTTPSignatures.validate_conn(conn, public_key)
+    end
 
-  test "it validates a conn and fetches the key" do
-    conn = %{
-      params: %{"actor" => "http://mastodon.example.org/users/admin"},
-      req_headers: [
-        {"host", "localtesting.pleroma.lol"},
-        {"x-forwarded-for", "127.0.0.1"},
-        {"connection", "close"},
-        {"content-length", "2307"},
-        {"user-agent", "http.rb/2.2.2 (Mastodon/2.1.0.rc3; +http://mastodon.example.org/)"},
-        {"date", "Sun, 11 Feb 2018 17:12:01 GMT"},
-        {"digest", "SHA-256=UXsAnMtR9c7mi1FOf6HRMtPgGI1yi2e9nqB/j4rZ99I="},
-        {"content-type", "application/activity+json"},
-        {"signature",
-         "keyId=\"http://mastodon.example.org/users/admin#main-key\",algorithm=\"rsa-sha256\",headers=\"(request-target) user-agent host date digest content-type\",signature=\"qXKqpQXUpC3d9bZi2ioEeAqP8nRMD021CzH1h6/w+LRk4Hj31ARJHDwQM+QwHltwaLDUepshMfz2WHSXAoLmzWtvv7xRwY+mRqe+NGk1GhxVZ/LSrO/Vp7rYfDpfdVtkn36LU7/Bzwxvvaa4ZWYltbFsRBL0oUrqsfmJFswNCQIG01BB52BAhGSCORHKtQyzo1IZHdxl8y80pzp/+FOK2SmHkqWkP9QbaU1qTZzckL01+7M5btMW48xs9zurEqC2sM5gdWMQSZyL6isTV5tmkTZrY8gUFPBJQZgihK44v3qgfWojYaOwM8ATpiv7NG8wKN/IX7clDLRMA8xqKRCOKw==\""},
-        {"(request-target)", "post /users/demiurge/inbox"}
-      ]
-    }
+    test "it validates a conn and fetches the key" do
+      conn = %{
+        params: %{"actor" => "http://mastodon.example.org/users/admin"},
+        req_headers: [
+          {"host", "localtesting.pleroma.lol"},
+          {"x-forwarded-for", "127.0.0.1"},
+          {"connection", "close"},
+          {"content-length", "2307"},
+          {"user-agent", "http.rb/2.2.2 (Mastodon/2.1.0.rc3; +http://mastodon.example.org/)"},
+          {"date", "Sun, 11 Feb 2018 17:12:01 GMT"},
+          {"digest", "SHA-256=UXsAnMtR9c7mi1FOf6HRMtPgGI1yi2e9nqB/j4rZ99I="},
+          {"content-type", "application/activity+json"},
+          {"signature",
+           "keyId=\"http://mastodon.example.org/users/admin#main-key\",algorithm=\"rsa-sha256\",headers=\"(request-target) user-agent host date digest content-type\",signature=\"qXKqpQXUpC3d9bZi2ioEeAqP8nRMD021CzH1h6/w+LRk4Hj31ARJHDwQM+QwHltwaLDUepshMfz2WHSXAoLmzWtvv7xRwY+mRqe+NGk1GhxVZ/LSrO/Vp7rYfDpfdVtkn36LU7/Bzwxvvaa4ZWYltbFsRBL0oUrqsfmJFswNCQIG01BB52BAhGSCORHKtQyzo1IZHdxl8y80pzp/+FOK2SmHkqWkP9QbaU1qTZzckL01+7M5btMW48xs9zurEqC2sM5gdWMQSZyL6isTV5tmkTZrY8gUFPBJQZgihK44v3qgfWojYaOwM8ATpiv7NG8wKN/IX7clDLRMA8xqKRCOKw==\""},
+          {"(request-target)", "post /users/demiurge/inbox"}
+        ]
+      }
 
-    assert HTTPSignatures.validate_conn(conn)
-  end
+      assert HTTPSignatures.validate_conn(conn)
+    end
 
-  test "validate this" do
-    conn = %{
-      params: %{"actor" => "https://niu.moe/users/rye"},
-      req_headers: [
-        {"x-forwarded-for", "149.202.73.191"},
-        {"host", "testing.pleroma.lol"},
-        {"x-cluster-client-ip", "149.202.73.191"},
-        {"connection", "upgrade"},
-        {"content-length", "2396"},
-        {"user-agent", "http.rb/3.0.0 (Mastodon/2.2.0; +https://niu.moe/)"},
-        {"date", "Sun, 18 Feb 2018 20:31:51 GMT"},
-        {"digest", "SHA-256=dzH+vLyhxxALoe9RJdMl4hbEV9bGAZnSfddHQzeidTU="},
-        {"content-type", "application/activity+json"},
-        {"signature",
-         "keyId=\"https://niu.moe/users/rye#main-key\",algorithm=\"rsa-sha256\",headers=\"(request-target) user-agent host date digest content-type\",signature=\"wtxDg4kIpW7nsnUcVJhBk6SgJeDZOocr8yjsnpDRqE52lR47SH6X7G16r7L1AUJdlnbfx7oqcvomoIJoHB3ghP6kRnZW6MyTMZ2jPoi3g0iC5RDqv6oAmDSO14iw6U+cqZbb3P/odS5LkbThF0UNXcfenVNfsKosIJycFjhNQc54IPCDXYq/7SArEKJp8XwEgzmiC2MdxlkVIUSTQYfjM4EG533cwlZocw1mw72e5mm/owTa80BUZAr0OOuhoWARJV9btMb02ZyAF6SCSoGPTA37wHyfM1Dk88NHf7Z0Aov/Fl65dpRM+XyoxdkpkrhDfH9qAx4iuV2VEWddQDiXHA==\""},
-        {"(request-target)", "post /inbox"}
-      ]
-    }
+    test "validate this" do
+      conn = %{
+        params: %{"actor" => "https://niu.moe/users/rye"},
+        req_headers: [
+          {"x-forwarded-for", "149.202.73.191"},
+          {"host", "testing.pleroma.lol"},
+          {"x-cluster-client-ip", "149.202.73.191"},
+          {"connection", "upgrade"},
+          {"content-length", "2396"},
+          {"user-agent", "http.rb/3.0.0 (Mastodon/2.2.0; +https://niu.moe/)"},
+          {"date", "Sun, 18 Feb 2018 20:31:51 GMT"},
+          {"digest", "SHA-256=dzH+vLyhxxALoe9RJdMl4hbEV9bGAZnSfddHQzeidTU="},
+          {"content-type", "application/activity+json"},
+          {"signature",
+           "keyId=\"https://niu.moe/users/rye#main-key\",algorithm=\"rsa-sha256\",headers=\"(request-target) user-agent host date digest content-type\",signature=\"wtxDg4kIpW7nsnUcVJhBk6SgJeDZOocr8yjsnpDRqE52lR47SH6X7G16r7L1AUJdlnbfx7oqcvomoIJoHB3ghP6kRnZW6MyTMZ2jPoi3g0iC5RDqv6oAmDSO14iw6U+cqZbb3P/odS5LkbThF0UNXcfenVNfsKosIJycFjhNQc54IPCDXYq/7SArEKJp8XwEgzmiC2MdxlkVIUSTQYfjM4EG533cwlZocw1mw72e5mm/owTa80BUZAr0OOuhoWARJV9btMb02ZyAF6SCSoGPTA37wHyfM1Dk88NHf7Z0Aov/Fl65dpRM+XyoxdkpkrhDfH9qAx4iuV2VEWddQDiXHA==\""},
+          {"(request-target)", "post /inbox"}
+        ]
+      }
 
-    assert HTTPSignatures.validate_conn(conn)
-  end
+      assert HTTPSignatures.validate_conn(conn)
+    end
 
-  test "validate this too" do
-    conn = %{
-      params: %{"actor" => "https://niu.moe/users/rye"},
-      req_headers: [
-        {"x-forwarded-for", "149.202.73.191"},
-        {"host", "testing.pleroma.lol"},
-        {"x-cluster-client-ip", "149.202.73.191"},
-        {"connection", "upgrade"},
-        {"content-length", "2342"},
-        {"user-agent", "http.rb/3.0.0 (Mastodon/2.2.0; +https://niu.moe/)"},
-        {"date", "Sun, 18 Feb 2018 21:44:46 GMT"},
-        {"digest", "SHA-256=vS8uDOJlyAu78cF3k5EzrvaU9iilHCX3chP37gs5sS8="},
-        {"content-type", "application/activity+json"},
-        {"signature",
-         "keyId=\"https://niu.moe/users/rye#main-key\",algorithm=\"rsa-sha256\",headers=\"(request-target) user-agent host date digest content-type\",signature=\"IN6fHD8pLiDEf35dOaRHzJKc1wBYh3/Yq0ItaNGxUSbJTd2xMjigZbcsVKzvgYYjglDDN+disGNeD+OBKwMqkXWaWe/lyMc9wHvCH5NMhpn/A7qGLY8yToSt4vh8ytSkZKO6B97yC+Nvy6Fz/yMbvKtFycIvSXCq417cMmY6f/aG+rtMUlTbKO5gXzC7SUgGJCtBPCh1xZzu5/w0pdqdjO46ePNeR6JyJSLLV4hfo3+p2n7SRraxM4ePVCUZqhwS9LPt3Zdhy3ut+IXCZgMVIZggQFM+zXLtcXY5HgFCsFQr5WQDu+YkhWciNWtKFnWfAsnsg5sC330lZ/0Z8Z91yA==\""},
-        {"(request-target)", "post /inbox"}
-      ]
-    }
+    test "validate this too" do
+      conn = %{
+        params: %{"actor" => "https://niu.moe/users/rye"},
+        req_headers: [
+          {"x-forwarded-for", "149.202.73.191"},
+          {"host", "testing.pleroma.lol"},
+          {"x-cluster-client-ip", "149.202.73.191"},
+          {"connection", "upgrade"},
+          {"content-length", "2342"},
+          {"user-agent", "http.rb/3.0.0 (Mastodon/2.2.0; +https://niu.moe/)"},
+          {"date", "Sun, 18 Feb 2018 21:44:46 GMT"},
+          {"digest", "SHA-256=vS8uDOJlyAu78cF3k5EzrvaU9iilHCX3chP37gs5sS8="},
+          {"content-type", "application/activity+json"},
+          {"signature",
+           "keyId=\"https://niu.moe/users/rye#main-key\",algorithm=\"rsa-sha256\",headers=\"(request-target) user-agent host date digest content-type\",signature=\"IN6fHD8pLiDEf35dOaRHzJKc1wBYh3/Yq0ItaNGxUSbJTd2xMjigZbcsVKzvgYYjglDDN+disGNeD+OBKwMqkXWaWe/lyMc9wHvCH5NMhpn/A7qGLY8yToSt4vh8ytSkZKO6B97yC+Nvy6Fz/yMbvKtFycIvSXCq417cMmY6f/aG+rtMUlTbKO5gXzC7SUgGJCtBPCh1xZzu5/w0pdqdjO46ePNeR6JyJSLLV4hfo3+p2n7SRraxM4ePVCUZqhwS9LPt3Zdhy3ut+IXCZgMVIZggQFM+zXLtcXY5HgFCsFQr5WQDu+YkhWciNWtKFnWfAsnsg5sC330lZ/0Z8Z91yA==\""},
+          {"(request-target)", "post /inbox"}
+        ]
+      }
 
-    assert HTTPSignatures.validate_conn(conn)
+      assert HTTPSignatures.validate_conn(conn)
+    end
+
+    test "this too" do
+      conn = %{
+        params: %{"actor" => "https://mst3k.interlinked.me/users/luciferMysticus"},
+        req_headers: [
+          {"host", "soc.canned-death.us"},
+          {"user-agent", "http.rb/3.0.0 (Mastodon/2.2.0; +https://mst3k.interlinked.me/)"},
+          {"date", "Sun, 11 Mar 2018 12:19:36 GMT"},
+          {"digest", "SHA-256=V7Hl6qDK2m8WzNsjzNYSBISi9VoIXLFlyjF/a5o1SOc="},
+          {"content-type", "application/activity+json"},
+          {"signature",
+           "keyId=\"https://mst3k.interlinked.me/users/luciferMysticus#main-key\",algorithm=\"rsa-sha256\",headers=\"(request-target) user-agent host date digest content-type\",signature=\"CTYdK5a6lYMxzmqjLOpvRRASoxo2Rqib2VrAvbR5HaTn80kiImj15pCpAyx8IZp53s0Fn/y8MjCTzp+absw8kxx0k2sQAXYs2iy6xhdDUe7iGzz+XLAEqLyZIZfecynaU2nb3Z2XnFDjhGjR1vj/JP7wiXpwp6o1dpDZj+KT2vxHtXuB9585V+sOHLwSB1cGDbAgTy0jx/2az2EGIKK2zkw1KJuAZm0DDMSZalp/30P8dl3qz7DV2EHdDNfaVtrs5BfbDOZ7t1hCcASllzAzgVGFl0BsrkzBfRMeUMRucr111ZG+c0BNOEtJYOHSyZsSSdNknElggCJekONYMYk5ZA==\""},
+          {"x-forwarded-for", "2607:5300:203:2899::31:1337"},
+          {"x-forwarded-host", "soc.canned-death.us"},
+          {"x-forwarded-server", "soc.canned-death.us"},
+          {"connection", "Keep-Alive"},
+          {"content-length", "2006"},
+          {"(request-target)", "post /inbox"}
+        ]
+      }
+
+      assert HTTPSignatures.validate_conn(conn)
+    end
+
+    test "handles fetch_public_key errors" do
+      conn = %{
+        params: %{"actor" => "https://example.org/users/fetch_fail"},
+        req_headers: [
+          {"host", "soc.canned-death.us"},
+          {"user-agent", "http.rb/3.0.0 (Mastodon/2.2.0; +https://mst3k.interlinked.me/)"},
+          {"date", "Sun, 11 Mar 2018 12:19:36 GMT"},
+          {"digest", "SHA-256=V7Hl6qDK2m8WzNsjzNYSBISi9VoIXLFlyjF/a5o1SOc="},
+          {"content-type", "application/activity+json"},
+          {"signature",
+           "keyId=\"https://mst3k.interlinked.me/users/luciferMysticus#main-key\",algorithm=\"rsa-sha256\",headers=\"(request-target) user-agent host date digest content-type\",signature=\"CTYdK5a6lYMxzmqjLOpvRRASoxo2Rqib2VrAvbR5HaTn80kiImj15pCpAyx8IZp53s0Fn/y8MjCTzp+absw8kxx0k2sQAXYs2iy6xhdDUe7iGzz+XLAEqLyZIZfecynaU2nb3Z2XnFDjhGjR1vj/JP7wiXpwp6o1dpDZj+KT2vxHtXuB9585V+sOHLwSB1cGDbAgTy0jx/2az2EGIKK2zkw1KJuAZm0DDMSZalp/30P8dl3qz7DV2EHdDNfaVtrs5BfbDOZ7t1hCcASllzAzgVGFl0BsrkzBfRMeUMRucr111ZG+c0BNOEtJYOHSyZsSSdNknElggCJekONYMYk5ZA==\""},
+          {"x-forwarded-for", "2607:5300:203:2899::31:1337"},
+          {"x-forwarded-host", "soc.canned-death.us"},
+          {"x-forwarded-server", "soc.canned-death.us"},
+          {"connection", "Keep-Alive"},
+          {"content-length", "2006"},
+          {"(request-target)", "post /inbox"}
+        ]
+      }
+
+      assert capture_log(fn ->
+               assert false == HTTPSignatures.validate_conn(conn)
+             end) =~
+               ~s[Could not validate against known public keys: {:error, "no public key found"}]
+    end
+
+    test "handles refetch_public_key errors" do
+      conn = %{
+        params: %{"actor" => "https://example.org/users/refetch_fail"},
+        req_headers: [
+          {"host", "soc.canned-death.us"},
+          {"user-agent", "http.rb/3.0.0 (Mastodon/2.2.0; +https://mst3k.interlinked.me/)"},
+          {"date", "Sun, 11 Mar 2018 12:19:36 GMT"},
+          {"digest", "SHA-256=V7Hl6qDK2m8WzNsjzNYSBISi9VoIXLFlyjF/a5o1SOc="},
+          {"content-type", "application/activity+json"},
+          {"signature",
+           "keyId=\"https://mst3k.interlinked.me/users/luciferMysticus#main-key\",algorithm=\"rsa-sha256\",headers=\"(request-target) user-agent host date digest content-type\",signature=\"CTYdK5a6lYMxzmqjLOpvRRASoxo2Rqib2VrAvbR5HaTn80kiImj15pCpAyx8IZp53s0Fn/y8MjCTzp+absw8kxx0k2sQAXYs2iy6xhdDUe7iGzz+XLAEqLyZIZfecynaU2nb3Z2XnFDjhGjR1vj/JP7wiXpwp6o1dpDZj+KT2vxHtXuB9585V+sOHLwSB1cGDbAgTy0jx/2az2EGIKK2zkw1KJuAZm0DDMSZalp/30P8dl3qz7DV2EHdDNfaVtrs5BfbDOZ7t1hCcASllzAzgVGFl0BsrkzBfRMeUMRucr111ZG+c0BNOEtJYOHSyZsSSdNknElggCJekONYMYk5ZA==\""},
+          {"x-forwarded-for", "2607:5300:203:2899::31:1337"},
+          {"x-forwarded-host", "soc.canned-death.us"},
+          {"x-forwarded-server", "soc.canned-death.us"},
+          {"connection", "Keep-Alive"},
+          {"content-length", "2006"},
+          {"(request-target)", "post /inbox"}
+        ]
+      }
+
+      assert capture_log(fn ->
+               assert false == HTTPSignatures.validate_conn(conn)
+             end) =~ ~s[Failed to refetch public key: {:error, "no public key found"}]
+    end
   end
 
   test "it generates a signature" do
@@ -222,27 +410,87 @@ defmodule HttpSignaturesTest do
            ) =~ "keyId=\""
   end
 
-  test "this too" do
-    conn = %{
-      params: %{"actor" => "https://mst3k.interlinked.me/users/luciferMysticus"},
+  test "enforces (request-target) being present in headers" do
+    targetless_sig =
+      HTTPSignatures.sign(@private_key, "https://mastodon.example.com/users/admin#main-key", %{
+        host: "mastodon.example.com"
+      })
+
+    targetted_sig =
+      HTTPSignatures.sign(@private_key, "https://mastodon.example.com/users/admin#main-key", %{
+        host: "mastodon.example.com",
+        "(request-target)": "post /inbox"
+      })
+
+    # (request-target) isn't supposed to be in request headers coming from the outside,
+    # it is supposed to be added by the validate_conn/1 caller prior to calling us.
+    sig_conn = %{
+      params: %{"actor" => "https://mastodon.example.com/users/admin"},
       req_headers: [
-        {"host", "soc.canned-death.us"},
-        {"user-agent", "http.rb/3.0.0 (Mastodon/2.2.0; +https://mst3k.interlinked.me/)"},
-        {"date", "Sun, 11 Mar 2018 12:19:36 GMT"},
-        {"digest", "SHA-256=V7Hl6qDK2m8WzNsjzNYSBISi9VoIXLFlyjF/a5o1SOc="},
-        {"content-type", "application/activity+json"},
-        {"signature",
-         "keyId=\"https://mst3k.interlinked.me/users/luciferMysticus#main-key\",algorithm=\"rsa-sha256\",headers=\"(request-target) user-agent host date digest content-type\",signature=\"CTYdK5a6lYMxzmqjLOpvRRASoxo2Rqib2VrAvbR5HaTn80kiImj15pCpAyx8IZp53s0Fn/y8MjCTzp+absw8kxx0k2sQAXYs2iy6xhdDUe7iGzz+XLAEqLyZIZfecynaU2nb3Z2XnFDjhGjR1vj/JP7wiXpwp6o1dpDZj+KT2vxHtXuB9585V+sOHLwSB1cGDbAgTy0jx/2az2EGIKK2zkw1KJuAZm0DDMSZalp/30P8dl3qz7DV2EHdDNfaVtrs5BfbDOZ7t1hCcASllzAzgVGFl0BsrkzBfRMeUMRucr111ZG+c0BNOEtJYOHSyZsSSdNknElggCJekONYMYk5ZA==\""},
-        {"x-forwarded-for", "2607:5300:203:2899::31:1337"},
-        {"x-forwarded-host", "soc.canned-death.us"},
-        {"x-forwarded-server", "soc.canned-death.us"},
-        {"connection", "Keep-Alive"},
-        {"content-length", "2006"},
-        {"(request-target)", "post /inbox"}
+        {"host", "mastodon.example.com"},
+        {"(request-target)", "post /inbox"},
+        {"signature", targetless_sig}
       ]
     }
 
-    assert HTTPSignatures.validate_conn(conn)
+    header_conn = %{
+      params: %{"actor" => "https://mastodon.example.com/users/admin"},
+      req_headers: [{"host", "mastodon.example.com"}, {"signature", targetted_sig}]
+    }
+
+    assert false == HTTPSignatures.validate_conn(sig_conn)
+    assert false == HTTPSignatures.validate_conn(header_conn)
+  end
+
+  test "enforces Host being present in headers" do
+    hostless_sig =
+      HTTPSignatures.sign(@private_key, "https://mastodon.example.com/users/admin#main-key", %{
+        "(request-target)": "post /inbox"
+      })
+
+    host_sig =
+      HTTPSignatures.sign(@private_key, "https://mastodon.example.com/users/admin#main-key", %{
+        host: "mastodon.example.com",
+        "(request-target)": "post /inbox"
+      })
+
+    host_conn = %{
+      params: %{"actor" => "https://mastodon.example.com/users/admin"},
+      req_headers: [
+        {"(request-target)", "post /inbox"},
+        {"host", "mastodon.example.com"},
+        {"signature", hostless_sig}
+      ]
+    }
+
+    hostless_conn = %{
+      params: %{"actor" => "https://mastodon.example.com/users/admin"},
+      req_headers: [{"(request-target)", "post /inbox"}, {"signature", host_sig}]
+    }
+
+    assert false == HTTPSignatures.validate_conn(host_conn)
+    assert false == HTTPSignatures.validate_conn(hostless_conn)
+  end
+
+  test "does not refetch keys when required headers are missing" do
+    previous_adapter = Application.get_env(:http_signatures, :adapter)
+    Application.put_env(:http_signatures, :adapter, HTTPSignatures.NoRefetchAdapter)
+
+    on_exit(fn ->
+      Application.put_env(:http_signatures, :adapter, previous_adapter)
+    end)
+
+    signature =
+      HTTPSignatures.sign(@private_key, "https://mastodon.example.com/users/admin#main-key", %{
+        host: "mastodon.example.com"
+      })
+
+    conn = %{
+      params: %{"actor" => "https://mastodon.example.com/users/admin"},
+      req_headers: [{"host", "mastodon.example.com"}, {"signature", signature}]
+    }
+
+    assert false == HTTPSignatures.validate_conn(conn)
   end
 
   test "Signatures are stable on OTP26+ with undefined Map.keys/1 ordering" do
