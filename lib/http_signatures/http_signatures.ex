@@ -55,7 +55,7 @@ defmodule HTTPSignatures do
   end
 
   @doc "Fetch public key and validate signature."
-  @spec validate_conn(%Plug.Conn{}) :: boolean()
+  @spec validate_conn(Plug.Conn.t()) :: boolean()
   def validate_conn(conn) do
     adapter = Application.get_env(:http_signatures, :adapter)
 
@@ -75,7 +75,7 @@ defmodule HTTPSignatures do
   end
 
   @doc "Validate signature using specified public key."
-  @spec validate_conn(%Plug.Conn{}, any()) :: boolean()
+  @spec validate_conn(Plug.Conn.t(), any()) :: boolean()
   def validate_conn(conn, public_key) do
     headers = Enum.into(conn.req_headers, %{})
     signature = split_signature(headers["signature"])
@@ -83,7 +83,7 @@ defmodule HTTPSignatures do
   end
 
   @doc "Get signature for conn in split form."
-  @spec signature_for_conn(%Plug.Conn{}) :: map()
+  @spec signature_for_conn(Plug.Conn.t()) :: map()
   def signature_for_conn(conn) do
     with headers <- Enum.into(conn.req_headers, %{}),
          signature when is_binary(signature) <- headers["signature"] do
@@ -138,7 +138,7 @@ defmodule HTTPSignatures do
     end
   end
 
-  @spec refetch_key_and_retry(%Plug.Conn{}, any()) :: boolean()
+  @spec refetch_key_and_retry(Plug.Conn.t(), any()) :: boolean()
   defp refetch_key_and_retry(conn, adapter) do
     Logger.debug("Could not validate, trying to refetch any relevant keys")
 
