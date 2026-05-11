@@ -65,11 +65,7 @@ defmodule HTTPSignatures do
           true
 
         false ->
-          if retryable_signature_failure?(conn) do
-            refetch_key_and_retry(conn, adapter)
-          else
-            false
-          end
+          maybe_refetch_key_and_retry(conn, adapter)
       end
     else
       e ->
@@ -149,6 +145,14 @@ defmodule HTTPSignatures do
     signature = signature_for_conn(conn)
 
     validate_required_headers(headers, signature["headers"]) == :ok
+  end
+
+  defp maybe_refetch_key_and_retry(conn, adapter) do
+    if retryable_signature_failure?(conn) do
+      refetch_key_and_retry(conn, adapter)
+    else
+      false
+    end
   end
 
   @spec refetch_key_and_retry(Plug.Conn.t(), any()) :: boolean()
