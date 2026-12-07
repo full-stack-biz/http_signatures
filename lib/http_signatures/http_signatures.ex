@@ -6,9 +6,14 @@
 defmodule HTTPSignatures do
   @moduledoc """
   HTTP Signatures library.
+
+  Signs and validates draft-cavage signatures, and validates RFC 9421 ones in
+  `validate_conn/1`. To sign with RFC 9421, see `HTTPSignatures.RFC9421`.
   """
 
   require Logger
+
+  alias HTTPSignatures.RFC9421
 
   @doc "Split raw signature string into a Map of individual components."
   @spec split_signature(binary()) :: map()
@@ -28,7 +33,14 @@ defmodule HTTPSignatures do
     Map.put(sig, "headers", String.split(sig["headers"], ~r/\s/))
   end
 
+  @doc "Validate a draft-cavage signature."
   @spec validate(map(), map(), any()) :: boolean()
+  def validate(_headers, _signature, public_key)
+      when elem(public_key, 0) in [:ed_pub, :"ML-DSAPublicKey"] do
+    Logger.error("#{__MODULE__}: Ed25519 and ML-DSA keys need an RFC 9421 signature")
+    false
+  end
+
   def validate(headers, signature, public_key) do
     headers = stringify_keys(headers)
 
@@ -90,22 +102,33 @@ defmodule HTTPSignatures do
   @doc "Validate signature using specified public key."
   @spec validate_conn(Plug.Conn.t(), any()) :: boolean()
   def validate_conn(conn, public_key) do
-    headers = Enum.into(conn.req_headers, %{})
-    signature = split_signature(headers["signature"])
-    validate(headers, signature, public_key)
-  end
-
-  @doc "Get signature for conn in split form."
-  @spec signature_for_conn(Plug.Conn.t()) :: map()
-  def signature_for_conn(conn) do
-    with headers <- Enum.into(conn.req_headers, %{}),
-         signature when is_binary(signature) <- headers["signature"] do
-      split_signature(signature)
+    if rfc9421?(conn) do
+      RFC9421.validate(conn, RFC9421.parse(conn), public_key)
     else
-      _ ->
-        %{}
+      headers = Enum.into(conn.req_headers, %{})
+      signature = split_signature(headers["signature"])
+      validate(headers, signature, public_key)
     end
   end
+
+  @doc """
+  Get signature for conn in split form.
+
+  A request with a `Signature-Input` header has an RFC 9421 signature, see
+  `HTTPSignatures.RFC9421.parse/1`. Any other has a draft-cavage one.
+  """
+  @spec signature_for_conn(Plug.Conn.t()) :: map()
+  def signature_for_conn(conn) do
+    headers = Enum.into(conn.req_headers, %{})
+
+    cond do
+      rfc9421?(conn) -> RFC9421.parse(conn)
+      is_binary(headers["signature"]) -> split_signature(headers["signature"])
+      true -> %{}
+    end
+  end
+
+  defp rfc9421?(conn), do: List.keymember?(conn.req_headers, "signature-input", 0)
 
   @spec build_signing_string(map(), list()) :: String.t()
   def build_signing_string(headers, used_headers) do
@@ -276,7 +299,9 @@ defmodule HTTPSignatures do
     headers = Enum.into(conn.req_headers, %{})
     signature = signature_for_conn(conn)
 
-    validate_required_headers(headers, signature["headers"]) == :ok
+    if rfc9421?(conn),
+      do: RFC9421.check(conn, signature) == :ok,
+      else: validate_required_headers(headers, signature["headers"]) == :ok
   end
 
   defp maybe_refetch_key_and_retry(conn, adapter) do

@@ -5,3 +5,7 @@ Source: https://git.pleroma.social/pleroma/elixir-libraries/http_signatures
 Files: test/*.key
 Copyright: Pleroma Authors 2019-2022 <https://pleroma.social/>
 License: CC0-1.0
+
+Files: test/httpsig-pq.md
+Copyright: Soatok Dreamseeker and C2SP <https://c2sp.org/httpsig-pq@v1.0.1>
+License: CC-BY-4.0
